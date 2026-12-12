@@ -102,7 +102,7 @@ jobs:
               ;;
             *)
               echo "Detected: direct link"
-              aria2c -d dl -o firmware.bin -x4 -s4 "$URL"
+              aria2c --user-agent="curl/8.16.0" "$URL"
               ;;
           esac
           echo "Downloaded contents:"
