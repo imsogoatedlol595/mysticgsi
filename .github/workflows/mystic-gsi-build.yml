@@ -64,8 +64,13 @@ jobs:
           python3 setup_host.py
 
       - name: Download firmware (auto-detect host)
+        env:
+          FIRMWARE_URL: ${{ github.event.inputs.firmware_url }}
+          GDRIVE_COOKIES: ${{ secrets.GDRIVE_COOKIES }}
+          MEGA_EMAIL: ${{ secrets.MEGA_EMAIL }}
+          MEGA_PASSWORD: ${{ secrets.MEGA_PASSWORD }}
         run: |
-          URL="${{ github.event.inputs.firmware_url }}"
+          URL="$FIRMWARE_URL"
           mkdir -p dl
           echo "URL: $URL"
           case "$URL" in
@@ -73,18 +78,18 @@ jobs:
               echo "Detected: Google Drive"
               .venv/bin/python -m pip install -q gdown
               mkdir -p ~/.cache/gdown
-              if [ -n "${{ secrets.GDRIVE_COOKIES }}" ]; then
-                echo "${{ secrets.GDRIVE_COOKIES }}" > ~/.cache/gdown/cookies.txt
+              if [ -n "$GDRIVE_COOKIES" ]; then
+                echo "$GDRIVE_COOKIES" > ~/.cache/gdown/cookies.txt
               fi
               .venv/bin/python -m gdown "$URL" -O dl/firmware.bin
               ;;
             *mega.nz*|*mega.co.nz*)
               echo "Detected: Mega.nz"
               sudo apt-get install -y megatools
-              if [ -n "${{ secrets.MEGA_EMAIL }}" ] && [ -n "${{ secrets.MEGA_PASSWORD }}" ]; then
+              if [ -n "$MEGA_EMAIL" ] && [ -n "$MEGA_PASSWORD" ]; then
                 echo "Logging in with Mega account to avoid anonymous-download throttling"
                 printf '[Login]\nUsername = %s\nPassword = %s\n' \
-                  "${{ secrets.MEGA_EMAIL }}" "${{ secrets.MEGA_PASSWORD }}" > ~/.megarc
+                  "$MEGA_EMAIL" "$MEGA_PASSWORD" > ~/.megarc
               fi
               megadl --path dl "$URL"
               ;;
@@ -100,13 +105,41 @@ jobs:
               fi
               aria2c -d dl -o firmware.bin -x4 -s4 "$DIRECT_URL"
               ;;
+            *sourceforge.net*|*sf.net*)
+              echo "Detected: SourceForge"
+              # SourceForge only redirects to a mirror on URLs ending in /download
+              case "$URL" in
+                */download) SF_URL="$URL" ;;
+                *)          SF_URL="${URL%/}/download" ;;
+              esac
+              echo "Fetching: $SF_URL"
+              curl -fL --retry 5 --retry-delay 5 --retry-all-errors \
+                -A "curl/8.16.0" \
+                -o dl/firmware.bin "$SF_URL"
+
+              # Catch the case where SourceForge returned an HTML page instead of the file
+              if file -b dl/firmware.bin | grep -qi 'html'; then
+                echo "Got an HTML page instead of the firmware. First lines:"
+                head -c 500 dl/firmware.bin
+                exit 1
+              fi
+              ;;
             *)
               echo "Detected: direct link"
-              aria2c -d dl -o firmware.zip -x4 -s4 "$URL"
+              # -d dl is required: the extract step looks for the file in dl/
+              aria2c --user-agent="curl/8.16.0" -d dl -x4 -s4 "$URL"
               ;;
           esac
+
           echo "Downloaded contents:"
           find dl -maxdepth 1 -type f -exec ls -lh {} \;
+
+          # Fail early with a clear message if nothing landed in dl/
+          if [ -z "$(find dl -maxdepth 1 -type f)" ]; then
+            echo "Download produced no file in dl/ -- check -d/-o flags"
+            ls -la
+            exit 1
+          fi
 
       - name: Extract firmware and identify build input
         run: |
@@ -231,6 +264,7 @@ jobs:
                     ;;
                   *)
                     echo "Could not identify firmware type. No payload.bin, .pac, Samsung AP tar, or super.img found."
+                    echo "If this is a boot-only or partial package, you need the FULL firmware/OTA instead."
                     echo "Full listing:"
                     find firmware_extracted -type f
                     echo "file(1) output for the raw download and candidate:"
@@ -243,10 +277,13 @@ jobs:
           fi
 
       - name: Build GSI
+        env:
+          BUILD_NAME: ${{ github.event.inputs.build_name }}
+          ROM_TYPE: ${{ github.event.inputs.rom_type }}
         run: |
           TYPE_ARG=""
-          if [ -n "${{ github.event.inputs.rom_type }}" ]; then
-            TYPE_ARG="--type ${{ github.event.inputs.rom_type }}"
+          if [ -n "$ROM_TYPE" ]; then
+            TYPE_ARG="--type $ROM_TYPE"
           fi
           case "$firmware_mode" in
             payload)
@@ -260,7 +297,7 @@ jobs:
               ;;
           esac
           echo "Building from: $FIRMWARE_INPUT (mode: $firmware_mode)"
-          .venv/bin/python cli.py build "${{ github.event.inputs.build_name }}" \
+          .venv/bin/python cli.py build "$BUILD_NAME" \
             "$FIRMWARE_INPUT" $TYPE_ARG
 
       - name: Compress output with xz -9e
